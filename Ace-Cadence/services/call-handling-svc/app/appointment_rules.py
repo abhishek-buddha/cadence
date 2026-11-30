@@ -168,7 +168,7 @@ def validate_appointment(body: dict) -> dict:
 
 
 def reschedule_time(row, value):
-    if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}', value):
+    if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::00)?', value):
         raise ValueError('Clarify the full date and time, then supply YYYY-MM-DDTHH:MM in the clinic timezone')
     fields = ('patient_id', 'provider_id', 'patient_phone', 'appointment_type', 'timezone', 'location')
     values = validate_appointment({**{key: row[key] for key in fields}, 'scheduled_at': value})

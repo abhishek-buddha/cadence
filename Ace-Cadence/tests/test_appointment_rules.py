@@ -82,7 +82,11 @@ class AppointmentRulesTest(unittest.TestCase):
 
     def test_reschedule_requires_explicit_future_slot(self):
         self.assertEqual(rules.reschedule_time(self.body, '2090-01-20T14:30').hour, 14)
-        for value in (None, True, 'tomorrow afternoon', '2090-01-20', '2000-01-20T14:30', '2027-03-14T02:30'):
+        self.assertEqual(rules.reschedule_time(self.body, '2090-01-20T14:30:00'),
+                         rules.reschedule_time(self.body, '2090-01-20T14:30'))
+        for value in (None, True, 'tomorrow afternoon', '2090-01-20', '2000-01-20T14:30',
+                      '2027-03-14T02:30:00', '2027-11-07T01:30:00', '2090-01-20T14:30:01',
+                      '2090-01-20T14:30:00Z', '2090-01-20T14:30:00+05:30'):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 rules.reschedule_time(self.body, value)
 

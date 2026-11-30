@@ -35,9 +35,17 @@ async def main():
             assert verified['doctor_name'] == 'Dr. Review' and verified['prior_authorization']['remaining_visits'] == 2
             greeting = await metadata(request, cid, 'waiting-cancellation-review', db)
             assert greeting['dynamic_variables']['greeting'] in {'Good morning', 'Good afternoon', 'Good evening'}
-            reschedule = await invoke('reschedule_appointment', {'scheduled_at':'2091-01-20T14:30', 'confirmed':False}, 2)
+            invalid = await invoke('reschedule_appointment', {'scheduled_at':'tomorrow', 'confirmed':False}, 2)
+            assert invalid['status'] == 'clarification_required'
+            assert (await db.execute(text("SELECT COUNT(*) FROM call_events WHERE call_id=:id AND message LIKE 'Booking not changed:%'"), {'id':cid})).scalar() == 1
+            blocked = await invoke('request_human', {'reason':'Reschedule to January 20', 'reason_type':'booking_change'}, 2)
+            assert blocked['status'] == 'handle_booking'
+            assert (await db.execute(text('SELECT assigned_agent_user_id FROM calls WHERE id=:id'), {'id':cid})).scalar() is None
+            reschedule = await invoke('reschedule_appointment', {'scheduled_at':'2091-01-20T14:30:00', 'confirmed':False}, 2)
+            assert (await db.execute(text('SELECT status FROM appointments WHERE id=:id'), {'id':aid})).scalar() == 'scheduled'
             changed = await invoke('reschedule_appointment', {'scheduled_at':'2091-01-20T14:30', 'confirmed':True, 'confirmation_id':reschedule['confirmation_id']}, 3)
             assert changed['status'] == 'rescheduled' and not changed['prior_authorization']['applicable_to_appointment']
+            assert (await db.execute(text('SELECT scheduled_at FROM appointments WHERE id=:id'), {'id':aid})).scalar().isoformat() == '2091-01-20T14:30:00'
             assert changed['prior_authorization']['remaining_visits'] == 2
             prepared = await invoke('cancel_appointment', {'confirmed':False}, 4)
             args = {'confirmation_id':prepared['confirmation_id'],'confirmed':True}

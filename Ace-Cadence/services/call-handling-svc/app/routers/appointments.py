@@ -448,6 +448,8 @@ async def tool(request: Request, body: dict, db: AsyncSession = Depends(get_db))
             try:
                 scheduled = reschedule_time(row, args.get('scheduled_at'))
             except ValueError as exc:
+                await _log_event(db, call['id'], name, 'Booking not changed: '+str(exc))
+                await db.commit()
                 return {'status': 'clarification_required', 'message': str(exc)}
         turn = body.get('patient_turn')
         if isinstance(turn, bool) or not isinstance(turn, int) or turn < 1:
@@ -487,7 +489,10 @@ async def tool(request: Request, body: dict, db: AsyncSession = Depends(get_db))
         await db.execute(text('UPDATE appointment_calls SET pending_booking_change=NULL WHERE call_id=:id'), {'id':call['id']})
         await write_audit_event(db, action='update', resource_type='appointment', resource_id=str(row['id']))
     elif name == 'request_human':
-        result = await request_operator(db, call, str(args.get('reason') or 'Patient requested assistance')[:500], candidates)
+        if args.get('reason_type') == 'booking_change':
+            result = {'status': 'handle_booking', 'message': 'No operator was requested. Handle rescheduling or cancellation with the booking tools. Clarify missing details, prepare the change, read it back and wait for confirmation. A tool validation error is not a reason to transfer.'}
+        else:
+            result = await request_operator(db, call, str(args.get('reason') or 'Patient requested assistance')[:500], candidates)
     elif name == 'request_callback':
         reason = str(args.get('reason') or 'Patient requested a callback')[:500]
         await db.execute(text('UPDATE appointments SET callback_requested_at=:now,callback_reason=:reason WHERE id=:id'), {'id': row['id'], 'now': now(), 'reason': reason})

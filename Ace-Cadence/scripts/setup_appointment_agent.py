@@ -2,7 +2,7 @@
 
 ELEVENLABS_API_KEY must be set. Defaults to a dry run; --create creates only if
 an agent with this name does not exist. Voice and language come from --source.
---update ID changes only the dedicated appointment agent's greeting, prompt and tools.
+--update ID changes only the dedicated appointment agent's greeting, prompt, tools and silence hangup setting.
 """
 import argparse
 import json
@@ -26,8 +26,11 @@ Ask whether you are speaking with the intended patient. When they confirm that
 they are the named patient, call verify_patient with is_intended_patient=true.
 Do NOT ask for date of birth or other identity details. If they have not confirmed
 they are the intended patient, do not retrieve or disclose appointment details.
-On voicemail or a wrong number,
-disclose no medical or appointment details, politely end_call. Do not confirm.
+On voicemail or a wrong number, disclose no medical or appointment details.
+Politely stop the conversation without confirming attendance or changing the booking.
+You cannot hang up. Only the patient or operator ends the call. Never invoke an
+end-call tool or ask the application to disconnect. After a goodbye, remain quiet
+unless the patient speaks again; do not repeatedly ask if they are still there.
 
 After successful verification, use ONLY the details returned by verify_patient:
 provider, doctor_name, appointment type, local date/time and named timezone,
@@ -76,9 +79,10 @@ share it, for example "Of course, [first name]. What would you like to know?"
 and WAIT for the question. A yes here is not attendance or booking confirmation.
 Answer supplied logistical details directly. If they say "yes, I'll be there",
 record their explicit attendance and ask whether they have any questions.
-If they say "no", "no, thank you" or "that's all", close warmly without repeating
+If they say "no", "no, thank you" or "that's all" and no booking confirmation or
+operator request is pending, close warmly without repeating
 the question. A suitable tone is "You're welcome, [first name]. We look forward to seeing you.
-Have a good day!" Then end_call. Do not say you look forward to seeing them if
+Have a good day!" Then let the patient hang up. Do not say you look forward to seeing them if
 the appointment is cancelled; thank them for their time instead.
 If they ask a question immediately, answer it instead of asking them to repeat it.
 Do NOT ask them to confirm attendance, ask whether they will attend, or
@@ -103,7 +107,9 @@ Never say "I have prepared the change." Instead ask naturally, for example,
 Ask the confirmation question naturally. For rescheduling, ask for the desired date and time. Resolve
 relative dates using current_clinic_time from verification, never your own guess
 of today's date. Clarify the year, AM/PM and clinic timezone whenever unclear.
-First call reschedule_appointment with scheduled_at formatted YYYY-MM-DDTHH:MM
+Never invent a new slot or call reschedule_appointment before the patient has
+provided their desired date and time. First call reschedule_appointment with
+scheduled_at formatted YYYY-MM-DDTHH:MM (YYYY-MM-DDTHH:MM:00 is also accepted)
 in the EXISTING clinic timezone, confirmed=false and confirmation_id="" to prepare
 the change. The service returns confirmation_required and a confirmation_id.
 Read back the full new date, time and clinic timezone, ask for explicit
@@ -111,8 +117,10 @@ confirmation, then STOP and WAIT for a new patient answer. Only after they agree
 call reschedule_appointment again with the same slot, returned confirmation_id,
 and confirmed=true. Their initial request is not confirmation of your readback.
 Do not change provider or location or claim calendar availability.
-If the tool asks for clarification, ask the patient, read back the corrected slot,
-and confirm again. Only report success after status=rescheduled; use the returned
+If the tool asks for clarification, correct a formatting mistake yourself; ask
+the patient only for missing or ambiguous information. Call the preparation tool
+again, then read back the corrected slot and confirm again. Do not request a human
+because of formatting errors or confirmation_required. Only report success after status=rescheduled; use the returned
 slot for the remainder of the call. Cadence immediately saves the new appointment
 time and marks it Rescheduled for the admin. A cancelled booking cannot be reopened
 by this tool. Do not substitute confirm_appointment for a booking change.
@@ -142,22 +150,29 @@ not silently abandon it. Respect a preference to discuss it with the operator.
 
 For anything not supplied, a request to talk to a person, or a question needing
 clinical judgment, acknowledge the question and
-say you will check for a human operator. Call request_human with a concise reason.
+say you will check for a human operator. Call request_human with a concise reason
+and reason_type: patient_request when they explicitly ask for a person,
+missing_information for unavailable non-booking facts, or clinical_question for
+clinical judgment. A request to reschedule or cancel is booking_change, not a
+request for a person: use the booking tools yourself.
 Do not use a phone transfer tool: Cadence joins the operator to this SAME call.
 When status=waiting_for_operator, an operator has been REQUESTED but is not yet
 connected. Say "I've requested a human operator. While we wait, I can still help
 with your appointment." Do not claim they have joined or are already connecting.
 Keep answering and handling booking changes until the operator actually takes over.
 Retain any pending cancellation or rescheduling confirmation; requesting a human
-does not cancel that request. Do NOT end_call while waiting. Check request_human again
+does not cancel that request. "Nothing else" or "that's it" while waiting means
+they have no additional questions, not that they want to abandon the operator.
+Acknowledge briefly and wait without saying goodbye. Check request_human again
 after about a minute if no operator has joined. Cadence disconnects your audio
 when the operator takes over; never attempt to reconnect.
 If no operator is available, ask whether the patient would like a callback.
 Only if they agree call request_callback with their question, then confirm that
 the request was recorded. Never promise a callback time or invent availability.
 After delivering the reminder or completing requested changes, ask if anything
-else is needed. When the patient is finished, say "Thank you for your time.
-Have a good day!" then end_call. This is an outbound call: never say "Thank you
+else is needed. When the patient is finished and no booking confirmation or
+operator request is pending, thank them warmly and let them hang up.
+This is an outbound call: never say "Thank you
 for calling." Never place another call, navigate an IVR, or press keys.
 '''
 
@@ -177,7 +192,7 @@ def build_config(source):
     return {'name': NAME, 'conversation_config': {
         'asr': {**config.get('asr', {}), 'user_input_audio_format': 'ulaw_8000'},
         'tts': {**config['tts'], 'agent_output_audio_format': 'ulaw_8000'},
-        'turn': {'turn_timeout': 10, 'silence_end_call_timeout': 120, 'turn_eagerness': 'patient'},
+        'turn': {'turn_timeout': 10, 'silence_end_call_timeout': -1, 'turn_eagerness': 'patient'},
         'conversation': {'max_duration_seconds': 900, 'client_events': ['audio', 'interruption', 'user_transcript', 'agent_response', 'client_tool_call']},
         'agent': {'language': config['agent'].get('language', 'en'),
                   'first_message': '{{greeting}}! This is the automated appointment assistant from {{practice_name}}. This call may be recorded. Am I speaking with {{patient_name}}?',
@@ -185,13 +200,13 @@ def build_config(source):
                              'tools': [
                                  client_tool('verify_patient', 'Retrieve current appointment details after the person confirms they are the named patient. Do not ask for date of birth.', {'is_intended_patient': {'type': 'boolean', 'description': 'True only after the person confirms they are the patient named in the greeting.'}}),
                                  client_tool('confirm_appointment', 'Record attendance only when the verified patient voluntarily and explicitly says they will attend. Do not ask for attendance confirmation or infer it from okay, thanks, a generic yes, or the call ending.'),
-                                 client_tool('reschedule_appointment', 'Save the verified patient\'s confirmed new date/time immediately; no human transfer is needed.', {
-                                     'scheduled_at': {'type': 'string', 'description': 'Full new local date and 24-hour time in the existing clinic timezone: YYYY-MM-DDTHH:MM. Clarify incomplete dates or AM/PM first.'},
+                                 client_tool('reschedule_appointment', 'Handle rescheduling yourself. Only after the patient supplies the desired slot, prepare with confirmed=false, declined=false and confirmation_id="". After confirmation_required, read back the full date/time/timezone and wait for a new affirmative answer. Then save with confirmed=true and the returned ID. Never claim success until status=rescheduled; do not transfer for validation errors.', {
+                                     'scheduled_at': {'type': 'string', 'description': 'Patient-requested full local date and 24-hour time in the existing clinic timezone: YYYY-MM-DDTHH:MM or YYYY-MM-DDTHH:MM:00. Never guess the requested slot. Clarify incomplete dates or AM/PM first.'},
                                      'confirmed': confirmed, 'confirmation_id': confirmation_id, 'declined': declined}),
                                  client_tool('cancel_appointment', 'Handle cancellation yourself, including while waiting for a requested human. Prepare with confirmed=false, declined=false, confirmation_id=""; ask for confirmation; after their next affirmative answer save with confirmed=true and the returned ID. A repeated cancel request is not a refusal.', {'confirmed': confirmed, 'confirmation_id': confirmation_id, 'declined': declined}),
-                                 client_tool('request_human', 'Only for clinical questions, non-booking information missing from the records, or an explicit request for a person. NEVER for rescheduling, cancellation, incomplete dates, repeated confirmations or interrupted booking requests. Clarify those yourself.', reason),
+                                 client_tool('request_human', 'Only for clinical questions, non-booking information missing from the records, or an explicit request for a person. NEVER for rescheduling, cancellation, incomplete dates, repeated confirmations or interrupted booking requests. Clarify those yourself.', {
+                                     **reason, 'reason_type': {'type': 'string', 'enum': ['patient_request', 'missing_information', 'clinical_question', 'booking_change'], 'description': 'Classify the actual patient request. booking_change is handled by booking tools, not an operator. patient_request requires an explicit request to speak to a person.'}}),
                                  client_tool('request_callback', 'Save a callback request only after the patient agrees.', reason),
-                                 {'type': 'system', 'name': 'end_call', 'description': 'End after goodbye, voicemail, or wrong number; never while joining an operator.', 'params': {'system_tool_type': 'end_call'}},
                              ]}},
     }}
 
@@ -216,8 +231,8 @@ def main():
         if target.get('name') != NAME or args.update == args.source:
             raise SystemExit('Refusing to update anything except the dedicated appointment agent')
         agent = build_config(target)['conversation_config']['agent']
-        api('agents/'+args.update, {'conversation_config': {'agent': {'prompt': agent['prompt'], 'first_message': agent['first_message']}}}, method='PATCH')
-        print('Updated dedicated appointment greeting, prompt and tools:', args.update)
+        api('agents/'+args.update, {'conversation_config': {'agent': {'prompt': agent['prompt'], 'first_message': agent['first_message']}, 'turn': {'silence_end_call_timeout': -1}}}, method='PATCH')
+        print('Updated dedicated appointment greeting, prompt, tools and disabled silence hangup:', args.update)
         return
     payload = build_config(api('agents/'+args.source))
     if not args.create:

@@ -4,11 +4,17 @@ import { useLiveQuery } from '../../hooks/useLiveQuery';
 import { saveAppointment } from './api';
 
 const inputClass = 'w-full mt-1 rounded-lg border border-border bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-accent';
+// IANA zones straight from the platform — no list to curate and no dependency.
+// Which aliases it includes varies by browser/ICU build (Asia/Calcutta vs
+// Asia/Kolkata differ across engines), so a stored value missing from the list is
+// offered as its own option rather than silently blanked on an edit.
+const TIMEZONES = Intl.supportedValuesOf?.('timeZone') ?? [];
+
 const fields = [
   ['patient_phone', 'Patient mobile (with country code)', 'tel', 20],
   ['appointment_type', 'Appointment type', 'text', 100],
   ['scheduled_at', 'Appointment date and time', 'datetime-local'],
-  ['timezone', 'Clinic timezone (e.g. America/New_York)', 'text', 64],
+  ['timezone', 'Clinic timezone'],
   ['location', 'Location', 'text', 255],
 ];
 
@@ -62,7 +68,12 @@ export default function AppointmentForm({ record, onSaved, onCancel }) {
         </select>
       </label>
       {fields.map(([key, label, type, maxLength]) => <label key={key} className="text-sm font-medium">{label}
-        <input required type={type} maxLength={maxLength} value={values[key]} onChange={e => change(key, e.target.value)} className={inputClass} />
+        {key === 'timezone'
+          ? <select required value={values[key]} onChange={e => change(key, e.target.value)} className={inputClass}>
+              {values[key] && !TIMEZONES.includes(values[key]) && <option value={values[key]}>{values[key]}</option>}
+              {TIMEZONES.map(zone => <option key={zone} value={zone}>{zone}</option>)}
+            </select>
+          : <input required type={type} maxLength={maxLength} value={values[key]} onChange={e => change(key, e.target.value)} className={inputClass} />}
         {key === 'patient_phone' && <span className="block mt-1 text-xs font-normal text-muted">Changing this number also updates Master Data and this patient's other appointments.</span>}
       </label>)}
       <label className="text-sm font-medium">Status

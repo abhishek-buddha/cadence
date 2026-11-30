@@ -40,6 +40,7 @@ function fmtTime(iso) {
 }
 
 export default function HandoffTimeline({ call, events = [] }) {
+  const appointment = call?.use_case === 'appointment';
   const failed = call?.handoffState === 'handoff_failed';
   const reached = reachedIndex(call?.handoffState, call?.status);
 
@@ -50,7 +51,14 @@ export default function HandoffTimeline({ call, events = [] }) {
     accepted: evtTime('handoff_accepted') || fmtTime(call?.handoffAcceptedAt),
     connected: evtTime('handoff_connected'),
   };
-  const acceptedBy = call?.handoffAcceptedByEmail || call?.handoffAcceptedByUserId;
+  const acceptedBy = (appointment && call?.assignedAgentName) || call?.handoffAcceptedByEmail || call?.handoffAcceptedByUserId;
+  const appointmentLabels = {
+    ai_ivr: 'Appointment assistant speaking with patient',
+    detected: 'Patient requested an operator',
+    awaiting: 'Awaiting operator acceptance',
+    accepted: `${acceptedBy || 'Operator'} accepted${call?.handoffState === 'accepting' ? ' — connecting audio' : ''}`,
+    connected: 'Patient and operator connected',
+  };
 
   return (
     <div className="flex flex-col gap-0.5">
@@ -90,8 +98,8 @@ export default function HandoffTimeline({ call, events = [] }) {
                   current ? 'text-accent' : done ? 'text-gray-800' : 'text-muted'
                 }`}
               >
-                {step.label}
-                {step.key === 'accepted' && acceptedBy ? (
+                {appointment ? appointmentLabels[step.key] : step.label}
+                {!appointment && step.key === 'accepted' && acceptedBy ? (
                   <span className="text-gray-500 font-normal"> · {acceptedBy}</span>
                 ) : null}
               </p>

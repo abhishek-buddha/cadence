@@ -33,6 +33,7 @@ import CallSafeBoundary from '../components/CallSafeBoundary';
 import { useSoftphone } from '../hooks/useSoftphone';
 import { useAuth } from '../context/AuthContext';
 import useAppointmentPresence from '../features/appointments/useAppointmentPresence';
+import { apiPost } from '../api/client';
 
 function convexSiteUrl() {
   const explicit = import.meta.env.VITE_CONVEX_SITE_URL;
@@ -140,13 +141,10 @@ function WaitingPanel({ softphone }) {
 // ---------------------------------------------------------------------------
 // State: awaiting_human — incoming, needs Accept/Decline
 // ---------------------------------------------------------------------------
-function IncomingCallPanel({ call, softphone }) {
-  const acceptHandoff = useMutation(api.handoff.acceptHandoff);
+function IncomingCallPanel({ call, softphone, onAccept, accepting, notice }) {
   const declineHandoff = useMutation(api.handoff.declineHandoff);
-  const redirectPayer = useAction(api.handoff.redirectPayerToConference);
-  const markConnected = useMutation(api.handoff.markConnectedFromClient);
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState(null);
+  const [declining, setDeclining] = useState(false);
+  const busy = accepting || declining;
   const [, forceTick] = useState(0);
 
   useEffect(() => {
@@ -154,40 +152,10 @@ function IncomingCallPanel({ call, softphone }) {
     return () => clearInterval(t);
   }, []);
 
-  async function handleAccept() {
-    setBusy(true);
-    setNotice(null);
-    const res = await acceptHandoff({ callId: call._id, agentUserId: call.assignedAgentUserId });
-    if (!res?.ok) {
-      setNotice(res?.reason === 'already_taken' ? 'Already taken by another agent' : 'Could not accept');
-      setBusy(false);
-      return;
-    }
-    try {
-      const joined = await softphone.connect(call._id);
-      if (!joined?.ok) {
-        setNotice(`Could not connect browser phone${joined?.error ? `: ${joined.error}` : ''}`);
-        setBusy(false);
-        return;
-      }
-      const routed = await redirectPayer({ callId: call._id });
-      if (!routed?.ok) {
-        softphone.disconnect();
-        setNotice(`Could not bridge the call${routed?.error ? `: ${routed.error}` : ''}`);
-        setBusy(false);
-        return;
-      }
-      await markConnected({ callId: call._id });
-    } catch (e) {
-      setNotice(`Handoff error: ${e?.message || 'unknown'}`);
-    }
-    setBusy(false);
-  }
-
   async function handleDecline() {
-    setBusy(true);
-    await declineHandoff({ callId: call._id });
-    setBusy(false);
+    setDeclining(true);
+    try { await declineHandoff({ callId: call._id }); }
+    finally { setDeclining(false); }
   }
 
   return (
@@ -212,7 +180,7 @@ function IncomingCallPanel({ call, softphone }) {
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={handleAccept}
+              onClick={onAccept}
               disabled={busy}
               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-success text-white text-sm font-medium hover:bg-success/90 disabled:opacity-50 transition-colors"
             >
@@ -244,7 +212,7 @@ function IncomingCallPanel({ call, softphone }) {
 // ---------------------------------------------------------------------------
 // State: accepting / connected — on the call
 // ---------------------------------------------------------------------------
-function OnCallPanel({ call, softphone }) {
+function OnCallPanel({ call, softphone, onRetry, accepting, notice }) {
   const detail = useQuery(api.handoff.getHandoff, { callId: call._id });
   const events = detail?.events ?? [];
   const c = detail?.call || call;
@@ -275,20 +243,25 @@ function OnCallPanel({ call, softphone }) {
       <div className="rounded-xl border border-success/30 bg-success/5 px-5 py-3.5 flex items-center justify-between flex-wrap gap-3">
         <div className="flex items-center gap-2 text-sm font-medium text-success">
           <PhoneCall className="w-4 h-4" />
-          {status === 'on_call' ? 'On call' : status === 'connecting' ? 'Connecting…' : 'Bridging call'}
+          {status === 'on_call' ? 'On call' : accepting || status === 'connecting' ? 'Connecting…' : 'Browser audio not connected'}
         </div>
         <div className="flex items-center gap-2">
-          {status === 'on_call' && (
             <button
               onClick={toggleMute}
+              disabled={status !== 'on_call'}
+              title={status === 'on_call' ? 'Control your microphone' : 'Connect browser audio to use the microphone'}
               className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-sm font-medium transition-colors ${
                 muted
                   ? 'border-warn/40 bg-warn/10 text-warn hover:bg-warn/15'
                   : 'border-border text-gray-600 hover:bg-gray-50'
-              }`}
+              } disabled:opacity-50 disabled:cursor-not-allowed`}
             >
               {muted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
               {muted ? 'Unmute' : 'Mute'}
+            </button>
+          {call.use_case === 'appointment' && call.handoffState === 'accepting' && status !== 'on_call' && (
+            <button onClick={onRetry} disabled={accepting || status === 'connecting'} className="px-3 py-2 rounded-lg bg-accent text-white text-sm font-medium disabled:opacity-50">
+              {accepting ? 'Connecting…' : 'Retry connection'}
             </button>
           )}
           <button
@@ -301,6 +274,9 @@ function OnCallPanel({ call, softphone }) {
           </button>
         </div>
       </div>
+
+      {notice && <p role="alert" className="text-sm text-danger">{notice}</p>}
+      <SoftphoneStatus softphone={softphone} />
 
       <div className="bg-white border border-border rounded-xl p-5 shadow-sm">
         <p className="text-xs uppercase tracking-wider text-muted font-semibold mb-3">Call Progress</p>
@@ -417,7 +393,45 @@ export default function OperatorQueuePage() {
   const auth = useAuth();
   const status = useQuery(api.handoff.getMyRoutingStatus, auth?.userId ? { userId: auth.userId } : 'skip');
   const softphone = useSoftphone();
+  const acceptHandoff = useMutation(api.handoff.acceptHandoff);
+  const redirectPayer = useAction(api.handoff.redirectPayerToConference);
+  const markConnected = useMutation(api.handoff.markConnectedFromClient);
+  const [accepting, setAccepting] = useState(false);
+  const [notice, setNotice] = useState(null);
   useAppointmentPresence(softphone.status);
+
+  // Keep the connection attempt and its error alive when acceptance switches panels.
+  async function handleAccept() {
+    const call = status?.activeCall;
+    if (accepting || !call) return;
+    setAccepting(true);
+    setNotice(null);
+    let reserved = call.handoffState === 'accepting';
+    let redirected = false;
+    try {
+      const res = await acceptHandoff({ callId: call._id, agentUserId: call.assignedAgentUserId });
+      if (!res?.ok) throw new Error(res?.reason === 'already_taken' ? 'Already taken by another operator' : 'Could not accept the call');
+      reserved = true;
+      const joined = await softphone.connect(call._id);
+      if (!joined?.ok) throw new Error(`Could not connect browser audio: ${joined?.error || 'unknown error'}`);
+      const routed = await redirectPayer({ callId: call._id });
+      if (!routed?.ok) throw new Error(`Could not bridge the call: ${routed?.error || 'unknown error'}`);
+      redirected = true;
+      const connected = await markConnected({ callId: call._id });
+      if (!connected?.ok) throw new Error('Audio connected, but the call status could not be updated.');
+    } catch (error) {
+      setNotice(error.message);
+      if (!redirected) {
+        softphone.disconnect();
+        if (reserved && call.use_case === 'appointment') {
+          try { await apiPost(`/appointments/calls/${call._id}/release`); }
+          catch { setNotice(`${error.message}. Use Retry connection to resume your assignment.`); }
+        }
+      }
+    } finally {
+      setAccepting(false);
+    }
+  }
 
   useEffect(() => {
     softphone.ensureDevice();
@@ -435,9 +449,9 @@ export default function OperatorQueuePage() {
   const call = status?.activeCall;
 
   if (!call) return <WaitingPanel softphone={softphone} />;
-  if (call.handoffState === 'awaiting_human') return <IncomingCallPanel call={call} softphone={softphone} />;
+  if (call.handoffState === 'awaiting_human') return <IncomingCallPanel call={call} softphone={softphone} onAccept={handleAccept} accepting={accepting} notice={notice} />;
   if (call.handoffState === 'accepting' || call.handoffState === 'connected') {
-    return <OnCallPanel call={call} softphone={softphone} />;
+    return <OnCallPanel call={call} softphone={softphone} onRetry={handleAccept} accepting={accepting} notice={notice} />;
   }
   if (call.handoffState === 'handoff_ended' || call.handoffState === 'handoff_failed') {
     return <EndedPanel call={call} />;

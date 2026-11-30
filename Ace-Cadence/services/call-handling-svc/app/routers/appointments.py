@@ -336,9 +336,9 @@ async def metadata(request: Request, callId: int, token: str, db: AsyncSession =
             'dynamic_variables': {'patient_name': row['patient_name'], 'practice_name': row['provider_name'], 'greeting': greeting}}
 
 
-async def operator_candidates(db, user_id=None):
+async def operator_candidates(db):
     # Reserve users before calls: occupancy reads can scan other incoming calls.
-    return rows_to_dicts(await db.execute(text("SELECT * FROM users WHERE status!='disabled' AND (role='operator' OR id=:id) ORDER BY name,email,id FOR UPDATE"), {'id': user_id or -1}))
+    return rows_to_dicts(await db.execute(text("SELECT * FROM users WHERE status!='disabled' AND role='operator' ORDER BY name,email,id FOR UPDATE")))
 
 
 async def request_operator(db, call, reason, candidates, user_id=None):
@@ -379,7 +379,11 @@ async def request_operator(db, call, reason, candidates, user_id=None):
 
 @router.post('/appointments/calls/{call_id:int}/takeover')
 async def takeover(call_id: int, user=Depends(staff), db: AsyncSession = Depends(get_db)):
-    candidates = await operator_candidates(db, int(user['user_id']))
+    if user['user_role'] != 'operator':
+        raise HTTPException(403, 'Only operators can take over appointment calls')
+    candidates = await operator_candidates(db)
+    if not any(str(candidate['id']) == str(user['user_id']) for candidate in candidates):
+        raise HTTPException(403, 'An active operator account is required')
     call = await call_record(db, call_id, lock=True)
     if call.get('handoff_state') in LIVE_HANDOFF_STATES and str(call.get('assigned_agent_user_id')) != str(user['user_id']):
         raise HTTPException(409, 'This call is assigned to another operator')

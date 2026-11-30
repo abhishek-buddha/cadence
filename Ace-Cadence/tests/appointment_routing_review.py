@@ -3,9 +3,10 @@ import asyncio
 from datetime import timedelta
 
 from sqlalchemy import text
+from fastapi import HTTPException
 from common.db import AsyncSessionLocal, engine
 from common.serialize import row_to_dict
-from app.routers.appointments import now, operator_candidates, request_operator
+from app.routers.appointments import now, operator_candidates, request_operator, takeover
 
 
 async def main():
@@ -20,6 +21,13 @@ async def main():
                 ids.append(result.lastrowid)
             candidates = await operator_candidates(db)
             assert [u['id'] for u in candidates] == [ids[1], ids[0]], 'Match claims ordering; exclude admins and disabled users'
+            for user_id, role in [(ids[2], 'admin'), (ids[2], 'manager'), (ids[2], 'operator'), (ids[3], 'operator')]:
+                try:
+                    await takeover(0, {'user_id': user_id, 'user_role': role}, db)
+                except HTTPException as error:
+                    assert error.status_code == 403, 'Reject non-operators, stale roles and disabled operators before accessing a call'
+                else:
+                    raise AssertionError('Unauthorized takeover was allowed')
 
             async def new_call():
                 result = await db.execute(text("INSERT INTO calls(use_case,status,started_at) VALUES ('appointment','in_progress',UTC_TIMESTAMP())"))
